@@ -26,7 +26,11 @@
                 "description": "{message}",
                 "data": {
                     "refresh_devices": "Refresh device list",
-                    "refresh_token": "Refresh authentication token"
+                    "refresh_token": "Refresh authentication token",
+                    "silent_devices": "Silent commands"
+                },
+                "data_description": {
+                    "silent_devices": "For the selected devices, Home Assistant asks for no beep with each command. Only devices that report this setting are listed. Some may still beep."
                 }
             }
         },

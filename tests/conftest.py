@@ -208,6 +208,7 @@ def _install_homeassistant_stubs() -> None:
 
     config_validation = types.ModuleType("homeassistant.helpers.config_validation")
     config_validation.config_entry_only_config_schema = lambda domain: None
+    config_validation.multi_select = lambda options: options
     sys.modules["homeassistant.helpers.config_validation"] = config_validation
 
     typing_mod = types.ModuleType("homeassistant.helpers.typing")

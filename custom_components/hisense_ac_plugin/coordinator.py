@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import HisenseApiClient, DeviceInfo
-from .const import UPDATE_INTERVAL
+from .const import CONF_SILENT_DEVICES, UPDATE_INTERVAL
 from .websocket import HisenseWebSocket
 
 _LOGGER = logging.getLogger(__name__)
@@ -129,6 +129,40 @@ class HisenseACPluginDataUpdateCoordinator(DataUpdateCoordinator):
         except Exception as error:
             _LOGGER.error("Error refreshing devices: %s", error)
 
+    def supports_silent_commands(self, device: DeviceInfo) -> bool:
+        """Return whether the API says that this device's beep can be turned off.
+
+        The built-in parser always knows t_beep, so it proves nothing.
+        """
+        declared = self.api_client._property_lists.get((device.type_code, device.feature_code), [])
+        return any(
+            isinstance(prop, dict)
+            and prop.get("propertyKey") == "t_beep"
+            and "0" in str(prop.get("propertyValueList") or "").split(",")
+            for prop in declared
+        )
+
+    def _wants_silent_commands(self, puid: str) -> bool:
+        device = self.get_device(puid)
+        return (
+            device is not None
+            and device.device_id in self.config_entry.options.get(CONF_SILENT_DEVICES, [])
+            and self.supports_silent_commands(device)
+        )
+
+    async def _async_send_command(self, puid: str, properties: dict[str, Any]) -> dict[str, Any]:
+        """Send a command, silently if this device is selected for it."""
+        if "t_beep" not in properties and self._wants_silent_commands(puid):
+            try:
+                return await self.api_client.async_control_device(
+                    puid=puid, properties={**properties, "t_beep": "0"}
+                )
+            except Exception as error:
+                # The beep setting must never stop a command, such as turning off an AC.
+                # Commands set fixed values, so sending one again is safe.
+                _LOGGER.warning("Silent command failed, sending it again with the beep: %s", error)
+        return await self.api_client.async_control_device(puid=puid, properties=properties)
+
     async def async_control_device(self, puid: str, properties: dict[str, Any]) -> dict[str, Any]:
         """Control a device."""
         try:
@@ -138,7 +172,7 @@ class HisenseACPluginDataUpdateCoordinator(DataUpdateCoordinator):
                 properties
             )
             
-            result = await self.api_client.async_control_device(puid=puid, properties=properties)
+            result = await self._async_send_command(puid, properties)
             _LOGGER.debug("Control result: %s", result)
             # Refresh device status immediately after control
             # await self.async_refresh_device(puid)

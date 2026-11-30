@@ -7,13 +7,13 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.helpers import config_entry_oauth2_flow
+from homeassistant.helpers import config_entry_oauth2_flow, config_validation as cv
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.const import CONF_NAME
 from homeassistant.config_entries import ConfigEntry, OptionsFlow
 
-from .const import DOMAIN, OAUTH2_AUTHORIZE, OAUTH2_TOKEN, CLIENT_ID, CLIENT_SECRET
+from .const import CONF_SILENT_DEVICES, DOMAIN, OAUTH2_AUTHORIZE, OAUTH2_TOKEN, CLIENT_ID, CLIENT_SECRET
 from .oauth2 import HisenseOAuth2Implementation, OAUTH2_CALLBACK_URL
 
 _LOGGER = logging.getLogger(__name__)
@@ -78,7 +78,14 @@ class HisenseOptionsFlowHandler(OptionsFlow):
                     errors["base"] = "token_refresh_failed"
 
             if not errors:
-                return self.async_create_entry(title="", data=user_input)
+                # Devices that are not listed right now keep their setting
+                shown = self._silent_command_devices()
+                selected = self._config_entry.options.get(CONF_SILENT_DEVICES, [])
+                silent = [
+                    *user_input.get(CONF_SILENT_DEVICES, []),
+                    *(device_id for device_id in selected if device_id not in shown),
+                ]
+                return self.async_create_entry(title="", data={**user_input, CONF_SILENT_DEVICES: silent})
 
         return self.async_show_form(
             step_id="init",
@@ -89,12 +96,26 @@ class HisenseOptionsFlowHandler(OptionsFlow):
 
     def _get_options_schema(self) -> vol.Schema:
         """Get options schema."""
-        return vol.Schema(
-            {
-                vol.Optional("refresh_devices", default=False): bool,
-                vol.Optional("refresh_token", default=False): bool,
-            }
-        )
+        schema: dict[Any, Any] = {
+            vol.Optional("refresh_devices", default=False): bool,
+            vol.Optional("refresh_token", default=False): bool,
+        }
+        if devices := self._silent_command_devices():
+            selected = self._config_entry.options.get(CONF_SILENT_DEVICES, [])
+            default = [device_id for device_id in selected if device_id in devices]
+            schema[vol.Optional(CONF_SILENT_DEVICES, default=default)] = cv.multi_select(devices)
+        return vol.Schema(schema)
+
+    def _silent_command_devices(self) -> dict[str, str]:
+        """Return the names of the devices whose beep can be turned off, by device ID."""
+        coordinator = self.hass.data.get(DOMAIN, {}).get(self._config_entry.entry_id)
+        if coordinator is None:
+            return {}
+        return {
+            device_id: device.name
+            for device_id, device in (coordinator.data or {}).items()
+            if coordinator.supports_silent_commands(device)
+        }
 
 
 class OAuth2FlowHandler(

@@ -131,6 +131,10 @@ only when the API reports the matching writable property. Horizontal swing is ex
 only for models that report a horizontal-swing property.
 For 009-128 units, separate Display On and Display Off buttons control the write-only
 LED display command; its state cannot be read back from ConnectLife.
+**Silent commands** (integration options, off by default) sends `t_beep=0` with each Home Assistant
+command to the devices you select. Only devices whose API capability list includes a beep-off value
+are listed. If a silent command fails, it is sent again without the beep setting. A device may still
+beep, and the remote and ConnectLife app are not affected.
 Opaque internal Q values and unreported power fields are intentionally not exposed.
 Estimated power uses voltage, current and a power factor learned from the cloud energy total;
 it is an estimate, not a substitute for a certified meter. Confidence reaches 100% after

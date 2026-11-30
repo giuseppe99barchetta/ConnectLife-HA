@@ -97,6 +97,9 @@ DEVICE_TYPES = {
 }
 
 # Status Keys
+CONF_SILENT_DEVICES = "silent_devices"
+
+
 class StatusKey:
     """Status keys for device properties."""
     POWER = "t_power"

@@ -26,7 +26,11 @@
                 "description": "{message}",
                 "data": {
                     "refresh_devices": "刷新设备列表",
-                    "refresh_token": "刷新认证令牌"
+                    "refresh_token": "刷新认证令牌",
+                    "silent_devices": "静音指令"
+                },
+                "data_description": {
+                    "silent_devices": "对于所选设备，Home Assistant 会在发送每条指令时请求不发出蜂鸣声。仅列出报告支持此设置的设备。部分设备可能仍会发出蜂鸣声。"
                 }
             }
         },
