@@ -11,8 +11,8 @@
     "integration_type": "hub",
     "iot_class": "cloud_polling",
     "issue_tracker": "https://github.com/giuseppe99barchetta/ConnectLife-HA/issues",
-    "requirements": [],
+    "requirements": ["connectlife==0.15.0"],
     "ssdp": [],
-    "version": "0.1.14",
+    "version": "0.2.0",
     "zeroconf": []
 }

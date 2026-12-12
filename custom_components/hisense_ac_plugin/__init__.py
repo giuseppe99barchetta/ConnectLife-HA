@@ -2,22 +2,18 @@
 from __future__ import annotations
 
 import logging
-import time
-from typing import Any
-
-import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_entry_oauth2_flow, config_validation as cv
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.helpers.typing import ConfigType
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import HisenseApiClient
-from .const import DOMAIN, OAUTH2_AUTHORIZE, OAUTH2_TOKEN, CLIENT_ID, CLIENT_SECRET
+from .const import DOMAIN
+from .gateway import GatewayClient
 from .oauth2 import HisenseOAuth2Implementation, OAuth2Session
 from .coordinator import HisenseACPluginDataUpdateCoordinator
 from .config_flow import OAuth2FlowHandler
@@ -50,35 +46,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Hisense AC Plugin from a config entry."""
     _LOGGER.debug("Setting up config entry: %s", entry.title)
 
-    implementation = await config_entry_oauth2_flow.async_get_config_entry_implementation(
-        hass, entry
-    )
-    
-    # Create Home Assistant's OAuth2Session for token management
-    ha_session = config_entry_oauth2_flow.OAuth2Session(hass, entry, implementation)
-    
-    # Get the token data and add expiration time
-    token_info = await ha_session.async_ensure_token_valid()
-    if token_info is None:
-        token_info = entry.data.get("token", {})
-    
-    if "expires_in" in token_info and "expires_at" not in token_info:
-        token_info["expires_at"] = time.time() + token_info["expires_in"]
-    
-    _LOGGER.debug("Token info: %s", {
-        k: '***' if k in ('access_token', 'refresh_token') else v 
-        for k, v in token_info.items()
-    })
-    
-    # Create our custom OAuth2Session that wraps the HA session
-    oauth_session = OAuth2Session(
-        hass=hass,
-        oauth2_implementation=implementation,
-        token=token_info,
-    )
-
-    # Create API client
-    api_client = HisenseApiClient(hass, oauth_session)
+    if entry.data.get("auth_method") == "password":
+        api_client = GatewayClient(hass, entry.data["email"], entry.data["password"])
+    else:
+        implementation = await config_entry_oauth2_flow.async_get_config_entry_implementation(
+            hass, entry
+        )
+        api_client = HisenseApiClient(hass, OAuth2Session(hass, implementation, entry))
 
     # Create update coordinator
     coordinator = HisenseACPluginDataUpdateCoordinator(hass, api_client, entry)
@@ -86,8 +60,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Initialize coordinator and get initial device list
     try:
         if not await coordinator.async_setup():
+            await coordinator.async_unload()
             _LOGGER.error("Failed to setup coordinator")
             return False
+    except ConfigEntryAuthFailed:
+        await coordinator.async_unload()
+        raise
     except UpdateFailed as error:
         await coordinator.async_unload()
         raise ConfigEntryNotReady(f"ConnectLife API unavailable: {error}") from error

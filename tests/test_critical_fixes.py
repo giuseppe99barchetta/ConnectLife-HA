@@ -58,19 +58,19 @@ def test_vendor_error_diagnostics_keeps_codes_and_masks_credentials():
 
 
 def test_rejected_climate_off_raises_and_discards_optimistic_mode():
-    climate = _build_climate_with_parser(status={
-        StatusKey.POWER: "0", StatusKey.MODE: "0", StatusKey.TARGET_TEMP: "23",
-    })
-    climate.async_write_ha_state = lambda: None
+    climate = _build_climate_with_parser()
+    writes = []
+    climate.async_write_ha_state = lambda: writes.append(climate.hvac_mode)
     climate.coordinator.async_control_device = AsyncMock(
         side_effect=RuntimeError("Device is not reported status error")
     )
-
+    assert climate.hvac_mode == HVACMode.COOL
     with pytest.raises(RuntimeError, match="Device is not reported status"):
         asyncio.run(climate.async_set_hvac_mode(HVACMode.OFF))
 
+    assert HVACMode.OFF not in writes
     assert climate._last_command_time == 0
-    assert climate.hvac_mode == HVACMode.OFF
+    assert climate.hvac_mode == HVACMode.COOL
 
 
 def test_rejected_climate_temperature_raises_instead_of_reporting_success():
@@ -147,12 +147,13 @@ def test_entry_setup_raises_not_ready_on_transient_cloud_failure(monkeypatch):
 
     class FailingCoordinator:
         def __init__(self, hass, client, entry):
-            pass
+            self.client = client
 
         async def async_setup(self):
             raise UpdateFailed("cloud HTTP 504")
 
         async def async_unload(self):
+            await self.client.async_cleanup()
             cleanup_calls.append("unload")
 
     monkeypatch.setattr(

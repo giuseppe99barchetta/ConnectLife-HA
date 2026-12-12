@@ -572,11 +572,6 @@ class HisenseSwitch(CoordinatorEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the switch on."""
-        current_time = time.time()
-        self.cached = True
-        self._last_action_time = current_time
-        self._last_cloud_value = None
-
         try:
             if self._switch_type.startswith("fan_speed_"):
                 value = self._expected_value
@@ -594,18 +589,16 @@ class HisenseSwitch(CoordinatorEntity, SwitchEntity):
             else:
                 self._device.status[self._switch_key] = value
 
-            self._last_action_time = current_time
+            self.cached = True
+            self._last_cloud_value = None
+            self._last_action_time = time.time()
             await self.coordinator.async_request_refresh()
         except Exception as err:
             _LOGGER.error("Failed to turn on %s: %s", self._attr_name, err)
+            raise
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the switch off."""
-        current_time = time.time()
-        self.cached = False
-        self._last_action_time = current_time
-        self._last_cloud_value = None
-
         try:
             await self.coordinator.async_control_device(
                 puid=self._device_id,
@@ -614,10 +607,13 @@ class HisenseSwitch(CoordinatorEntity, SwitchEntity):
 
             self._device.status[self._switch_key] = "0"
 
-            self._last_action_time = current_time
+            self.cached = False
+            self._last_cloud_value = None
+            self._last_action_time = time.time()
             await self.coordinator.async_request_refresh()
         except Exception as err:
             _LOGGER.error("Failed to turn off %s: %s", self._attr_name, err)
+            raise
 
     async def _async_schedule_update(self):
         """Schedule an entity-state update."""

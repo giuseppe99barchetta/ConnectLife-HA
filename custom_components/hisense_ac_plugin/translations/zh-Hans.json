@@ -3,10 +3,21 @@
     "config": {
         "step": {
             "user": {
-                "title": "连接到海信空调",
-                "description": "您即将将您的海信空调（{app_name}）连接到 Home Assistant。\n\n应用程序 ID：{app_id}\n\n请确保您的 Home Assistant 实例可以通过以下地址访问：\n{oauth_callback_url}\n\n点击提交开始认证流程。",
+                "title": "连接海信空调",
+                "description": "使用 ConnectLife 电子邮箱和密码登录。凭据保存在 Home Assistant 中。也可选择网页 OAuth，回调地址为 {oauth_callback_url}。",
                 "data": {
-                    "confirm_auth": "是的，我要开始认证"
+                    "email": "电子邮箱",
+                    "password": "密码",
+                    "use_oauth": "使用网页 OAuth"
+                }
+            },
+            "reauth_confirm": {
+                "title": "重新验证 ConnectLife",
+                "description": "使用 ConnectLife 电子邮箱和密码登录。凭据保存在 Home Assistant 中。也可选择网页 OAuth，回调地址为 {oauth_callback_url}。",
+                "data": {
+                    "email": "电子邮箱",
+                    "password": "密码",
+                    "use_oauth": "使用网页 OAuth"
                 }
             }
         },
@@ -16,7 +27,13 @@
             "authorize_url_fail": "生成授权 URL 时出错。",
             "missing_configuration": "组件未配置。请按照文档进行配置。",
             "no_url_available": "无可用的 URL。有关此错误的信息，[请查看帮助部分]({docs_url})",
-            "oauth_error": "收到无效的令牌数据。"
+            "oauth_error": "收到无效的令牌数据。",
+            "reauth_successful": "重新验证成功"
+        },
+        "error": {
+            "invalid_auth": "登录失败，请检查凭据并在应用中接受条款。",
+            "cannot_connect": "无法连接 ConnectLife",
+            "missing_credentials": "请输入电子邮箱和密码。"
         }
     },
     "options": {
@@ -36,7 +53,8 @@
         },
         "error": {
             "refresh_failed": "刷新设备列表失败",
-            "token_refresh_failed": "刷新令牌失败"
+            "token_refresh_failed": "刷新令牌失败",
+            "not_loaded": "集成尚未加载，请先重新验证或重试。"
         },
         "success": {
             "device_list_refreshed": "设备列表已刷新",
