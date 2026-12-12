@@ -21,6 +21,7 @@ from homeassistant.const import (
 )
 
 from .api import HisenseApiClient
+from .capabilities import temperature_value
 from .const import (
     DOMAIN,
     StatusKey,
@@ -79,6 +80,15 @@ SENSOR_TYPES = {
         "state_class": SensorStateClass.MEASUREMENT,
         "unit": "%",
         "description": "Confidence based on valid cloud-energy calibration samples"
+    },
+    "panel_temperature": {
+        "key": "t_temp_in",
+        "name": "Panel Temperature",
+        "description": "Temperature reported by the control panel",
+        "icon": "mdi:thermometer",
+        "device_class": SensorDeviceClass.TEMPERATURE,
+        "state_class": SensorStateClass.MEASUREMENT,
+        "unit": UnitOfTemperature.CELSIUS,
     },
     "indoor_temperature": {
         "key": StatusKey.TEMPERATURE,
@@ -769,6 +779,12 @@ async def async_setup_entry(
                 for sensor_type, sensor_info in SENSOR_TYPES.items():
                     # Check if the device supports this attribute
                     parser = coordinator.api_client.parsers.get(device.device_id)
+                    if sensor_type == "panel_temperature" and (
+                        not device.is_air_conditioner()
+                        or temperature_value(device.status.get(StatusKey.TEMPERATURE)) is None
+                        or temperature_value(device.status.get("t_temp_in")) is None
+                    ):
+                        continue
                     sensor_keys = (sensor_info["key"], *sensor_info.get("fallback_keys", ()))
                     if any(device.has_attribute(key, parser) for key in sensor_keys):
                         if sensor_info.get("requires_status") and sensor_info["key"] not in device.status:
@@ -885,9 +901,11 @@ class HisenseSensor(CoordinatorEntity, SensorEntity):
         if not self._device:
             return None
         value = self._device.get_status_value(self._sensor_key)
+        if self._sensor_type in {"indoor_temperature", "panel_temperature"}:
+            value = temperature_value(value)
         if value is None:
             for fallback_key in self._fallback_keys:
-                value = self._device.get_status_value(fallback_key)
+                value = temperature_value(self._device.get_status_value(fallback_key))
                 if value is not None:
                     break
         if value is None:

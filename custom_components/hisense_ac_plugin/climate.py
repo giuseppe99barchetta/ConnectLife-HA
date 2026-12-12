@@ -27,6 +27,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .capabilities import permits_write, properties_for, temperature_value
 from .const import (
     DOMAIN,
     MIN_TEMP,
@@ -137,7 +138,10 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
         self._device_id = device.puid
         self._attr_unique_id = f"{device.device_id}_climate"
         self._attr_name = device.name
-        self.hasAuto = False
+        self._current_type_code = device.type_code
+        self._current_feature_code = device.feature_code
+        self._has_target = False
+        self._attr_fan_modes = []
         self._last_command_time = 0
         self.wait_time = 3
         self._cached_hvac_mode = HVACMode.OFF
@@ -159,9 +163,6 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
                 self.static_data = coordinator.api_client.static_data.get(device.device_id)
                 _LOGGER.debug("Using parser for device type %s-%s:%s", device_type.type_code, device_type.feature_code,
                               self._parser)
-                # Store type_code and feature_code for later feature checks.
-                self._current_type_code = device_type.type_code
-                self._current_feature_code = device_type.feature_code
                 # Set available modes based on device capabilities
                 self._setup_hvac_modes()
                 self._setup_fan_modes()
@@ -186,61 +187,41 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
                 HVACMode.FAN_ONLY,
             ]
 
-        # Read target temperature metadata from the parser.
-        target_temp_attr = self._parser.attributes.get(StatusKey.TARGET_TEMP) if self._parser else None
+        self._setup_temperature(device)
+        if not getattr(self, "_attr_swing_modes", None):
+            self._attr_swing_modes = [SWING_OFF]
 
-        # Parse propertyValueList into one or more temperature ranges.
-        def parse_temperature_range(property_value_list):
-            ranges = []
-            for item in property_value_list.split(','):
-                item = item.strip()
-                if '~' in item:
-                    lower, upper = map(int, item.split('~'))
-                    ranges.append((lower, upper))
-            return ranges
+    def _setup_temperature(self, device):
+        """Keep known support through incomplete polls and refresh model limits."""
+        attr = getattr(self._parser, "attributes", {}).get(StatusKey.TARGET_TEMP)
+        if attr is not None or StatusKey.TARGET_TEMP in device.status:
+            self._has_target = True
+        unit = device.get_status_value(StatusKey.T_TEMP_TYPE)
+        fahrenheit = (
+            self._attr_temperature_unit == UnitOfTemperature.FAHRENHEIT
+            if unit is None else str(unit) == "1"
+        )
+        self._attr_temperature_unit = (
+            UnitOfTemperature.FAHRENHEIT if fahrenheit else UnitOfTemperature.CELSIUS
+        )
+        ranges = str(getattr(attr, "value_range", "") or "").split(",")
+        index = int(fahrenheit)
+        bounds = ranges[index].split("~") if index < len(ranges) else []
+        low, high = map(temperature_value, bounds) if len(bounds) == 2 else (None, None)
+        if low is None or high is None or low >= high:
+            _LOGGER.debug("Target temperature attribute or value range not found, using defaults")
+            low, high = MIN_TEMP, MAX_TEMP
+            if fahrenheit:
+                low, high = round(low * 1.8 + 32), round(high * 1.8 + 32)
+        self._attr_min_temp, self._attr_max_temp = low, high
 
-        # Use parsed ranges when available, otherwise fall back to defaults.
-        if target_temp_attr and target_temp_attr.value_range:
-            temperature_ranges = parse_temperature_range(target_temp_attr.value_range)
-        else:
-            _LOGGER.debug(
-                "Target temperature attribute or value range not found for %s-%s, using default range",
-                device.type_code,
-                device.feature_code,
-            )
-            temperature_ranges = [(MIN_TEMP, MAX_TEMP)]
-
-        # Inspect the device temperature unit selector.
-        temp_type_attr = device.status.get(StatusKey.T_TEMP_TYPE)
-
-
-        # Pick the correct range based on the reported temperature unit.
-        if temp_type_attr != "1":
-            # Use the Celsius range.
-            if temperature_ranges:
-                min_temp, max_temp = temperature_ranges[0]
-            else:
-                min_temp = MIN_TEMP
-                max_temp = MAX_TEMP
-            self._attr_temperature_unit = UnitOfTemperature.CELSIUS
-        else:
-            # Use the Fahrenheit range.
-            if len(temperature_ranges) > 1:
-                min_temp, max_temp = temperature_ranges[1]
-            else:
-                min_temp = MIN_TEMP
-                max_temp = MAX_TEMP
-            self._attr_temperature_unit = UnitOfTemperature.FAHRENHEIT
-        # Apply the resolved limits to the entity.
-        self._attr_min_temp = min_temp
-        self._attr_max_temp = max_temp
-        _LOGGER.debug("Resolved temperature limits for %s-%s: %s-%s", device_type.type_code, device_type.feature_code,
-                      self._attr_min_temp,self._attr_max_temp)
-        if not hasattr(self, '_attr_fan_modes'):
-            self._attr_fan_modes = [FAN_AUTO, FAN_ULTRA_LOW, FAN_LOW, FAN_MEDIUM, FAN_HIGH, FAN_ULTRA_HIGH]
-
-        if not hasattr(self, '_attr_swing_modes'):
-            self._attr_swing_modes = [SWING_OFF, SWING_VERTICAL]
+    def _permits_write(self, key):
+        device = self._device
+        if device is None:
+            return False
+        return permits_write(
+            self._parser, key, properties_for(self.coordinator.api_client, device, key)
+        )
 
     def _get_horizontal_swing_key(self) -> str | None:
         """Return the LR swing key exposed by this device, if any."""
@@ -295,6 +276,7 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
 
     def _setup_fan_modes(self):
         """Set up available fan modes based on device capabilities."""
+        self._attr_fan_modes = []
         if not self._parser:
             return
         position6_damper_control = '9'
@@ -305,8 +287,6 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
         if fan_speed_attr and fan_speed_attr.value_map:
             for key, value in fan_speed_attr.value_map.items():
                 normalized_mode = self._map_hisense_fan_description(value)
-                if normalized_mode == FAN_AUTO:
-                    self.hasAuto = True
                 fan_modes.append(normalized_mode or value)
 
         if fan_modes:
@@ -494,18 +474,16 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
         """Return the current temperature."""
         if not self._device:
             return None
-        temp = self._device.get_status_value(StatusKey.TEMPERATURE)
+        temp = temperature_value(self._device.get_status_value(StatusKey.TEMPERATURE))
         if temp is None:
-            temp = self._device.get_status_value("t_temp_in")
-        return float(temp) if temp is not None else None
+            temp = temperature_value(self._device.get_status_value("t_temp_in"))
+        return temp
 
     @property
     def target_temperature(self) -> float | None:
-        """Return the target temperature."""
         if not self._device:
             return None
-        temp = self._device.get_status_value(StatusKey.TARGET_TEMP)
-        return float(temp) if temp else None
+        return temperature_value(self._device.get_status_value(StatusKey.TARGET_TEMP))
 
     @property
     def hvac_mode(self) -> HVACMode:
@@ -567,14 +545,8 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
 
     @property
     def fan_modes(self):
-        modes = list(self._attr_fan_modes)
-        if self.hvac_mode == HVACMode.FAN_ONLY:
-            if FAN_AUTO in modes:
-                modes.remove(FAN_AUTO)
-        else:
-            if FAN_AUTO not in modes and self.hasAuto:
-                modes.append(FAN_AUTO)
-        return modes
+        return list(self._attr_fan_modes)
+
     @property
     def swing_mode(self) -> str | None:
         if time.time() - self._last_command_time < self.wait_time and self._cached_swing_mode is not None:
@@ -607,49 +579,30 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
 
     @property
     def supported_features(self) -> int:
-        """Return the list of supported features."""
-        features = (
-                ClimateEntityFeature.TARGET_TEMPERATURE
-                | ClimateEntityFeature.FAN_MODE
-                | ClimateEntityFeature.SWING_MODE
-                | ClimateEntityFeature.TURN_ON
-                | ClimateEntityFeature.TURN_OFF
-        )
-
-        # Only type 009 devices expose swing controls.
-        if self._current_type_code != '009':
-            features &= ~ClimateEntityFeature.SWING_MODE
-
-        # Hide swing controls when no effective swing options exist.
-        if len(self._attr_swing_modes) <= 1:
-            features &= ~ClimateEntityFeature.SWING_MODE
-        # Limit target-temperature control to heating and cooling modes.
-        current_mode = self.hvac_mode
-        if current_mode not in [HVACMode.COOL, HVACMode.HEAT]:
-            features &= ~ClimateEntityFeature.TARGET_TEMPERATURE
-
-        # Hide fan control while in dry mode.
-        if current_mode == HVACMode.DRY:
-            features &= ~ClimateEntityFeature.FAN_MODE
-
-        # Optionally hide fan controls in fan-only mode.
-        # if current_mode == HVACMode.FAN_ONLY:
-        #     features &= ~ClimateEntityFeature.FAN_MODE
-
+        """Advertise device capabilities independently of the active mode."""
+        features = ClimateEntityFeature.TURN_ON | ClimateEntityFeature.TURN_OFF
+        if self._has_target and self._permits_write(StatusKey.TARGET_TEMP):
+            features |= ClimateEntityFeature.TARGET_TEMPERATURE
+        if self._attr_fan_modes and self._permits_write(StatusKey.FAN_SPEED):
+            features |= ClimateEntityFeature.FAN_MODE
+        if self._current_type_code == "009" and len(self._attr_swing_modes) > 1:
+            features |= ClimateEntityFeature.SWING_MODE
         return features
 
     async def async_set_temperature(self, **kwargs) -> None:
-        """Set new target temperature."""
-        # Reject temperature writes for modes that do not support them.
-        current_mode = self.hvac_mode
-        if current_mode in [HVACMode.FAN_ONLY, HVACMode.DRY, HVACMode.AUTO]:
-            _LOGGER.debug("Temperature setting is not allowed in current mode: %s", current_mode)
-            return
-
+        """Only change power or mode if the caller explicitly requested it."""
+        if not self.supported_features & ClimateEntityFeature.TARGET_TEMPERATURE:
+            raise HomeAssistantError("Target temperature is not writable")
+        if "target_temp_low" in kwargs or "target_temp_high" in kwargs:
+            raise HomeAssistantError("Temperature ranges are not supported")
         temperature = kwargs.get(ATTR_TEMPERATURE)
-        _LOGGER.debug("Sending target temperature update kwargs=%s temperature=%s", kwargs, temperature)
-        if temperature is None:
-            return
+        value = temperature_value(temperature)
+        if value is None or not self._attr_min_temp <= value <= self._attr_max_temp:
+            raise HomeAssistantError("Missing or out-of-range target temperature")
+        if (mode := kwargs.get("hvac_mode")) is not None:
+            if mode not in self._attr_hvac_modes:
+                raise HomeAssistantError(f"Unsupported HVAC mode: {mode}")
+            await self.async_set_hvac_mode(mode)
 
         try:
             await self.coordinator.async_control_device(
@@ -683,27 +636,17 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
         """Set new target fan mode."""
-        try:
-            # Find the Hisense fan mode value for this HA fan mode
-            hisense_fan_mode = None
-
-            # Try to map using device parser
-            if hasattr(self, '_parser') and self._parser:
-                hisense_fan_mode = self._find_hisense_fan_value(fan_mode)
-
-            # Fallback to the fan mode as is
-            if not hisense_fan_mode:
-                hisense_fan_mode = fan_mode
-
-            _LOGGER.debug("Setting fan mode to %s (Hisense value: %s)", fan_mode, hisense_fan_mode)
-            await self.coordinator.async_control_device(
-                puid=self._device_id,
-                properties={StatusKey.FAN_SPEED: hisense_fan_mode},
-            )
-            self._cache_accepted_command(fan_mode=fan_mode)
-        except Exception as err:
-            _LOGGER.error("Failed to set fan mode: %s", err)
-            raise
+        if self.hvac_mode == HVACMode.DRY or (
+            self.hvac_mode == HVACMode.FAN_ONLY and fan_mode == FAN_AUTO
+        ):
+            raise HomeAssistantError("Fan setting unavailable in this HVAC mode")
+        raw = self._find_hisense_fan_value(fan_mode)
+        if raw is None or fan_mode not in self.fan_modes or not self._permits_write(StatusKey.FAN_SPEED):
+            raise HomeAssistantError(f"Unsupported fan mode: {fan_mode}")
+        await self.coordinator.async_control_device(
+            puid=self._device_id, properties={StatusKey.FAN_SPEED: raw},
+        )
+        self._cache_accepted_command(fan_mode=fan_mode)
 
     async def async_set_swing_mode(self, swing_mode: str) -> None:
         """Set new target swing operation."""
@@ -794,6 +737,6 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
             self._setup_hvac_modes()
             self._setup_fan_modes()
             self._setup_swing_modes()
-        """Process coordinator updates only after the command debounce window."""
+        self._setup_temperature(device)
         if time.time() - self._last_command_time >= self.wait_time:
             super()._handle_coordinator_update()

@@ -148,6 +148,9 @@ def _install_homeassistant_stubs() -> None:
             self.data = data
 
     class CoordinatorEntity:
+        def _handle_coordinator_update(self):
+            self.async_write_ha_state()
+
         def __init__(self, coordinator):
             self.coordinator = coordinator
             self.hass = coordinator.hass

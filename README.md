@@ -110,6 +110,25 @@ automation:
         hvac_mode: cool
 ```
 
+### Climate automations in 0.2.1
+
+On supported units, `climate.set_temperature` sends the target even when the AC
+is off. A temperature-only request leaves power and mode alone. An explicit
+`hvac_mode` is applied first and can succeed even if the temperature write fails.
+Some units reject temperature changes in specific modes.
+
+Fan choices come from the model and stay visible across mode changes. Dry mode
+blocks fan writes and fan-only mode blocks automatic speed.
+
+ACs reporting both indoor and panel temperatures at setup get a separate
+**Panel Temperature** sensor. Both sensors assume °C. The existing indoor sensor
+still prefers `f_temp_in` and falls back to `t_temp_in`. If either reading is missing
+at startup, the panel entity may stay unavailable until you reload the integration
+with both readings present. **Health Mode** controls air purification on units
+reporting binary `t_purify` support.
+
+Local logo and icon files come from [ConnectLife PR #47](https://github.com/Connectlife-LLC/HomeAssistantPlugin/pull/47).
+
 ### Energy Monitoring
 
 Energy consumption sensors are created automatically:

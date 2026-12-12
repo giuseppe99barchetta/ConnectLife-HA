@@ -10,6 +10,9 @@ This is a **code-level** inventory, not a capture from a physical unit. Parser d
 | `POST /device/pu/property/set` | Entity controls via `async_control_device` | `coordinator.py`; a successful write does not guarantee immediate state confirmation. |
 | `/msg/registerPhoneDevice`, `/msg/get_msg_and_channels` and WebSocket status notifications | Push status changes (`status_devicestatus`) and online state (`status_wifistatus`) | `websocket.py`, `coordinator.py`; periodic REST fallback retained. |
 | `f_temp_in` / legacy `t_temp_in` | `climate.current_temperature`; standalone `sensor.indoor_temperature` when reported | Climate and sensor read actual status, no invented temperature. |
+| `t_temp_in` | Additional `sensor.panel_temperature` | ACs reporting numeric `f_temp_in` and `t_temp_in` at setup. Reads only the panel value. |
+| `t_purify` | `switch.purifier_mode` (Health Mode) | ACs reporting a binary state or binary model range. Read-only or conflicting declarations block control. Requires an online, powered unit. |
+| `t_temp` | Climate target temperature | Supported writable models expose the target in all modes. A temperature-only command leaves power unchanged. |
 | `f_humidity` | `sensor.indoor_humidity` when actual field reported and static flag does not explicitly deny support | Value is percent; absence remains unknown. |
 | `f_votage`, `f_electricity`, `f_power_display` | Voltage, current and reported power sensors | These are different from the calculated `f_estimated_power`; units/quality depend on device firmware. |
 | `f_estimated_power` | Estimated power and confidence diagnostics | Computed using voltage/current/cloud energy; **not** a metered instantaneous power reading. |

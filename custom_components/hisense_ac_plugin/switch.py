@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
@@ -18,6 +19,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.core import Event
 from homeassistant.helpers.dispatcher import callback
 
+from .capabilities import permits_write, properties_for
 from .const import DOMAIN, StatusKey
 from .coordinator import HisenseACPluginDataUpdateCoordinator
 from .api import HisenseApiClient
@@ -34,6 +36,13 @@ DEHUMIDIFIER_FAN_SPEED_DISPLAY_NAMES = {
 
 # Define switch types
 SWITCH_TYPES = {
+    "purifier_mode": {
+        "key": "t_purify",
+        "name": "Health Mode",
+        "icon_on": "mdi:air-purifier",
+        "icon_off": "mdi:air-purifier-off",
+        "description": "Toggle air purification",
+    },
     "quiet_mode": {
         "key": StatusKey.QUIET,
         "name": "Quiet Mode",
@@ -70,6 +79,28 @@ SWITCH_TYPES = {
         "description": "Toggle the unit shown by the device"
     },
 }
+
+
+def _supports_purifier(api, device, *, discovered=False):
+    """Require binary evidence from the appliance or the model declaration."""
+    if not device or not device.is_air_conditioner():
+        return False
+    key = "t_purify"
+    props = properties_for(api, device, key)
+    if not permits_write(api.parsers.get(device.device_id), key, props):
+        return False
+    value = device.get_status_value(key)
+    if value is not None and str(value) not in {"0", "1"}:
+        return False
+    declared = False
+    for prop in props:
+        values = prop.get("propertyValueList")
+        if values not in (None, ""):
+            if {v.strip() for v in str(values).split(",")} != {"0", "1"}:
+                return False
+            declared = True
+    # An omitted key after discovery means an unknown reading.
+    return discovered or declared or value is not None
 
 
 def _has_switch_support(
@@ -230,7 +261,11 @@ async def async_setup_entry(
                 # Add switches for each supported feature
                 for switch_type, switch_info in SWITCH_TYPES.items():
                     static_data = coordinator.api_client.static_data.get(device.device_id)
-                    if _has_switch_support(device, parser, switch_type, switch_info, static_data):
+                    if switch_type == "purifier_mode":
+                        supported = _supports_purifier(coordinator.api_client, device)
+                    else:
+                        supported = _has_switch_support(device, parser, switch_type, switch_info, static_data)
+                    if supported:
                         _LOGGER.info(
                             "Adding %s switch for device: %s",
                             switch_info["name"],
@@ -501,6 +536,9 @@ class HisenseSwitch(CoordinatorEntity, SwitchEntity):
         if not device.is_online or not device.is_onOff:
             return False
 
+        if self._switch_type == "purifier_mode":
+            return _supports_purifier(self.coordinator.api_client, device, discovered=True)
+
         # Check if the switch should be hidden based on the current mode
         current_mode = device.get_status_value(StatusKey.MODE)
         if self._switch_type == "quiet_mode":
@@ -526,7 +564,7 @@ class HisenseSwitch(CoordinatorEntity, SwitchEntity):
         return True
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         """Return true if the switch is on."""
         current_time = time.time()
 
@@ -538,6 +576,10 @@ class HisenseSwitch(CoordinatorEntity, SwitchEntity):
         # Debounce window finished. Fall back to cloud state.
         _LOGGER.debug("Debounce window finished, reading cloud state")
         self.cached = False
+        if self._switch_type == "purifier_mode":
+            device = self._device
+            value = device.get_status_value(self._switch_key) if device else None
+            return {"0": False, "1": True}.get(str(value))
         if self.device.type_code == "007" and self._switch_type.startswith("fan_speed_"):
             fan_speed_label = self._switch_type.split("_")[-1]
 
@@ -570,8 +612,15 @@ class HisenseSwitch(CoordinatorEntity, SwitchEntity):
             return switch_info.get("icon_on", "mdi:fan") if self.is_on else switch_info.get("icon_off", "mdi:fan-off")
 
 
+    def _check_purifier_write(self) -> None:
+        if self._switch_type == "purifier_mode" and (
+            not self.available or not _supports_purifier(self.coordinator.api_client, self._device)
+        ):
+            raise HomeAssistantError("Air purification is unavailable")
+
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the switch on."""
+        self._check_purifier_write()
         try:
             if self._switch_type.startswith("fan_speed_"):
                 value = self._expected_value
@@ -599,6 +648,7 @@ class HisenseSwitch(CoordinatorEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the switch off."""
+        self._check_purifier_write()
         try:
             await self.coordinator.async_control_device(
                 puid=self._device_id,

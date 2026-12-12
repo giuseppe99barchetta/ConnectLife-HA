@@ -10,7 +10,8 @@ from connectlife.api import ConnectLifeApi, LifeConnectAuthError
 import pytest
 
 from homeassistant.exceptions import ConfigEntryAuthFailed
-from custom_components.hisense_ac_plugin import api
+from homeassistant.components.climate import ClimateEntityFeature
+from custom_components.hisense_ac_plugin import api, sensor as sensors, switch as switches
 from custom_components.hisense_ac_plugin.climate import HisenseClimate
 from custom_components.hisense_ac_plugin.config_flow import HisenseOptionsFlowHandler, OAuth2FlowHandler
 from custom_components.hisense_ac_plugin.const import DOMAIN, StatusKey
@@ -25,8 +26,9 @@ def test_gateway_and_legacy_identity(monkeypatch):
     """Use the package's local simulator for CDC, token exchange and both API formats."""
     monkeypatch.setattr(test_server, "appliances", {"pu-7": {
         "deviceId": "dev-9", "puid": "pu-7", "deviceNickName": "Bedroom",
-        "deviceTypeCode": "009", "deviceFeatureCode": "128", "offlineState": 0,
-        "statusList": {"t_power": "1", "t_work_mode": "2", "t_temp": "23"},
+        "deviceTypeCode": "009", "deviceFeatureCode": "128", "offlineState": 1,
+        "statusList": {"t_power": "1", "t_work_mode": "2", "t_temp": "23",
+                       "t_fan_speed": "9", "t_purify": "1", "f_temp_in": "24", "t_temp_in": "25"},
     }})
 
     async def run():
@@ -62,6 +64,17 @@ def test_gateway_and_legacy_identity(monkeypatch):
                     assert sensor._attr_unique_id == "dev-9_temperature"
                     for other in (switch, sensor):
                         assert other._attr_device_info.kwargs["identifiers"] == {("hisense_ac_plugin", "dev-9")}
+                    entry.entry_id = "entry"
+                    hass.data[DOMAIN] = {"entry": coordinator}
+                    added = []
+                    await sensors.async_setup_entry(hass, entry, added.extend)
+                    await switches.async_setup_entry(hass, entry, added.extend)
+                    assert {e._attr_unique_id for e in added} >= {
+                        "dev-9_indoor_temperature", "dev-9_panel_temperature", "dev-9_purifier_mode"
+                    }
+                    assert entity.supported_features & ClimateEntityFeature.TARGET_TEMPERATURE
+                    assert not entity.supported_features & ClimateEntityFeature.FAN_MODE
+                    assert not entity.fan_modes
                     await coordinator.async_control_device(device.puid, {StatusKey.POWER: power})
                     assert (await coordinator._async_update_data())["dev-9"].status["t_power"] == power
                 assert switch.is_on

@@ -19,10 +19,10 @@ from custom_components.hisense_ac_plugin.climate import (
 from custom_components.hisense_ac_plugin import climate as climate_module
 from custom_components.hisense_ac_plugin.api import HisenseApiClient, _safe_vendor_error
 from custom_components.hisense_ac_plugin.devices import BaseBeanParser
-from homeassistant.components.climate import HVACMode
+from homeassistant.components.climate import ClimateEntityFeature, HVACMode
 from homeassistant.components.climate.const import SWING_BOTH, SWING_HORIZONTAL, SWING_OFF, SWING_VERTICAL
 from homeassistant.helpers.update_coordinator import UpdateFailed
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from custom_components.hisense_ac_plugin.config_flow import HisenseOptionsFlowHandler
 from custom_components.hisense_ac_plugin.coordinator import (
     HisenseACPluginDataUpdateCoordinator,
@@ -1210,3 +1210,200 @@ def _assert_no_no_entities_warning(module, setup_fn):
 
 def _contains_chinese(value: str) -> bool:
     return bool(re.search(r"[\u4e00-\u9fff]", value))
+
+
+def test_mode_changes_keep_features_and_allow_temperature_only():
+    climate = _build_climate_with_parser()
+    send = climate.coordinator.async_control_device = AsyncMock()
+    features = climate.supported_features
+    fans = climate.fan_modes
+    assert features & ClimateEntityFeature.TARGET_TEMPERATURE
+    assert features & ClimateEntityFeature.FAN_MODE
+    assert "auto" in fans
+    for power, mode in [("0", "2"), ("1", "0"), ("1", "1"), ("1", "2"), ("1", "3"), ("1", "4")]:
+        climate._device.status.update(t_power=power, t_work_mode=mode)
+        assert climate.supported_features == features
+        assert climate.fan_modes == fans
+        asyncio.run(climate.async_set_temperature(temperature=32))
+        send.assert_awaited_once_with(puid="puid-1", properties={"t_temp": "32"})
+        send.reset_mock()
+
+
+@pytest.mark.parametrize("args", [
+    {}, {"temperature": 33}, {"temperature": float("nan")},
+    {"temperature": 22, "target_temp_low": 19}, {"temperature": 22, "target_temp_high": 25},
+    {"temperature": 22, "hvac_mode": "unsupported"},
+])
+def test_invalid_temperature_request_sends_nothing(args):
+    climate = _build_climate_with_parser()
+    send = climate.coordinator.async_control_device = AsyncMock()
+    with pytest.raises(HomeAssistantError):
+        asyncio.run(climate.async_set_temperature(**args))
+    send.assert_not_awaited()
+
+
+def test_explicit_mode_before_temperature():
+    climate = _build_climate_with_parser()
+    climate._device.status["t_power"] = "0"
+    send = climate.coordinator.async_control_device = AsyncMock()
+    asyncio.run(climate.async_set_temperature(temperature=24, hvac_mode=HVACMode.COOL))
+    assert [call.kwargs["properties"] for call in send.await_args_list] == [
+        {"t_power": "1", "t_work_mode": "2"}, {"t_temp": "24"}
+    ]
+
+
+@pytest.mark.parametrize("field", ["readWrite", "readWriteType", "rw"])
+def test_cloud_read_only_overrides_built_in_controls(field):
+    climate = _build_climate_with_parser()
+    climate.coordinator.api_client._property_lists = {("009", "128"): [
+        {"propertyKey": key, field: "R"} for key in ("t_temp", "t_fan_speed")
+    ]}
+    send = climate.coordinator.async_control_device = AsyncMock()
+    assert not climate.supported_features & (
+        ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.FAN_MODE
+    )
+    with pytest.raises(HomeAssistantError):
+        asyncio.run(climate.async_set_temperature(temperature=22))
+    with pytest.raises(HomeAssistantError):
+        asyncio.run(climate.async_set_fan_mode("high"))
+    send.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mode, fan", [("3", "high"), ("0", "auto"), ("2", "invalid")])
+def test_invalid_fan_write(mode, fan):
+    climate = _build_climate_with_parser()
+    climate._device.status[StatusKey.MODE] = mode
+    send = climate.coordinator.async_control_device = AsyncMock()
+    with pytest.raises(HomeAssistantError):
+        asyncio.run(climate.async_set_fan_mode(fan))
+    send.assert_not_awaited()
+
+
+def test_partial_metadata_and_fahrenheit_recovery():
+    climate = _build_climate_with_parser(status={"t_power": "1", "t_temp_type": "1"}, parser_attrs={})
+    assert not climate.supported_features & ClimateEntityFeature.TARGET_TEMPERATURE
+    assert not climate.fan_modes
+    assert (climate._attr_min_temp, climate._attr_max_temp) == (61, 86)
+    with pytest.raises(HomeAssistantError):
+        asyncio.run(climate.async_set_temperature(temperature=72))
+    climate.coordinator.api_client.parsers["dev1"] = _build_climate_with_parser()._parser
+    climate._handle_coordinator_update()
+    assert climate._attr_max_temp == 90
+    assert climate.supported_features & ClimateEntityFeature.TARGET_TEMPERATURE
+    assert "high" in climate.fan_modes
+    climate._device.status["t_temp_type"] = "0"
+    climate._handle_coordinator_update()
+    assert climate._attr_max_temp == 32
+
+
+def _discover_ac(status, properties=()):
+    climate = _build_climate_with_parser(status={"t_power": "1", **status})
+    coordinator = climate.coordinator
+    coordinator.api_client._property_lists = {("009", "128"): properties}
+    coordinator.data = {"dev1": climate._device}
+    coordinator.hass.data[DOMAIN] = {"entry": coordinator}
+    coordinator.async_control_device = AsyncMock()
+    coordinator.async_request_refresh = AsyncMock()
+    added = []
+    for setup in (sensor_module.async_setup_entry, setup_switches):
+        asyncio.run(setup(coordinator.hass, SimpleNamespace(entry_id="entry"), added.extend))
+    return climate, {entity._attr_unique_id: entity for entity in added}
+
+
+def test_panel_is_distinct_and_never_uses_target():
+    climate, entities = _discover_ac({"f_temp_in": "21", "t_temp_in": 0, "t_temp": "24"})
+    panel = entities["dev1_panel_temperature"]
+    indoor = entities["dev1_indoor_temperature"]
+    assert indoor.native_value == climate.current_temperature == 21
+    assert panel.native_value == 0
+    del climate._device.status["t_temp_in"]
+    assert panel.native_value is None
+    del climate._device.status["f_temp_in"]
+    assert indoor.native_value is climate.current_temperature is None
+
+
+@pytest.mark.parametrize("status", [
+    {"f_temp_in": "21"}, {"t_temp_in": "22"}, {"f_temp_in": "21", "t_temp_in": "nan"},
+    {"f_temp_in": False, "t_temp_in": "23"},
+])
+def test_single_temperature_creates_no_duplicate(status):
+    climate, entities = _discover_ac(status)
+    assert "dev1_panel_temperature" not in entities
+    assert entities["dev1_indoor_temperature"].native_value == climate.current_temperature
+
+
+@pytest.mark.parametrize("status, prop", [
+    ({}, {}), ({"t_purify": "2"}, {}), ({"t_purify": "1"}, {"readWrite": "R"}),
+    ({"t_purify": 1}, {"readWrite": "RW", "rw": "R"}),
+    ({"t_purify": 1}, {"propertyValueList": "0,1,2"}),
+    ({}, {"propertyValueList": "0,1", "readWriteType": "R"}),
+])
+def test_purifier_rejects_unsupported_or_conflicting_declarations(status, prop):
+    _, entities = _discover_ac(status, [{"propertyKey": "t_purify", **prop}])
+    assert "dev1_purifier_mode" not in entities
+
+
+def test_purifier_metadata_state_and_commands():
+    prop = {"propertyKey": "t_purify", "propertyValueList": "1,0"}
+    climate, entities = _discover_ac({}, [prop])
+    switch = entities["dev1_purifier_mode"]
+    assert switch.available and switch.is_on is None
+    for raw, expected in [(0, False), (1, True), ("0", False), ("1", True), ("2", None)]:
+        climate._device.status["t_purify"] = raw
+        assert switch.is_on is expected
+    assert not switch.available
+    climate._device.status["t_purify"] = "0"
+    send = climate.coordinator.async_control_device
+    for action, value in [(switch.async_turn_on, "1"), (switch.async_turn_off, "0")]:
+        asyncio.run(action())
+        send.assert_awaited_once_with(puid="puid-1", properties={"t_purify": value})
+        send.reset_mock()
+    prop["rw"] = "R"
+    with pytest.raises(HomeAssistantError):
+        asyncio.run(switch.async_turn_on())
+    send.assert_not_awaited()
+
+
+def test_successful_fan_and_filtered_fan_control():
+    climate = _build_climate_with_parser(static_data={"Wind_speed_gear_selection": "1"})
+    send = climate.coordinator.async_control_device = AsyncMock()
+    asyncio.run(climate.async_set_fan_mode("high"))
+    send.assert_awaited_once_with(puid="puid-1", properties={"t_fan_speed": "9"})
+    with pytest.raises(HomeAssistantError):
+        asyncio.run(climate.async_set_fan_mode("ultra_low"))
+    assert send.await_count == 1
+
+
+def test_purifier_failed_write_keeps_state():
+    climate, entities = _discover_ac({"t_purify": 1})
+    switch = entities["dev1_purifier_mode"]
+    climate.coordinator.async_control_device.side_effect = RuntimeError("rejected")
+    with pytest.raises(RuntimeError, match="rejected"):
+        asyncio.run(switch.async_turn_off())
+    assert switch.is_on
+    climate.coordinator.async_request_refresh.assert_not_awaited()
+
+
+@pytest.mark.parametrize("flag", ["RW", "R/W", "WR", "READ_WRITE"])
+def test_equivalent_write_permissions_keep_controls(flag):
+    props = [
+        {"propertyKey": key, "readWrite": flag, "rw": "W"}
+        for key in ("t_temp", "t_fan_speed", "t_purify")
+    ]
+    climate, entities = _discover_ac({"t_purify": "1"}, props)
+    assert climate.supported_features & ClimateEntityFeature.TARGET_TEMPERATURE
+    assert climate.supported_features & ClimateEntityFeature.FAN_MODE
+    assert entities["dev1_purifier_mode"].available
+
+
+def test_partial_status_keeps_purifier_unknown_but_requires_evidence_to_write():
+    climate, entities = _discover_ac({"t_purify": "1"})
+    switch = entities["dev1_purifier_mode"]
+    del climate._device.status["t_purify"]
+    assert switch.available
+    assert switch.is_on is None
+    with pytest.raises(HomeAssistantError):
+        asyncio.run(switch.async_turn_off())
+    climate.coordinator.async_control_device.assert_not_awaited()
+    climate._device.status["t_purify"] = 0
+    assert switch.available and switch.is_on is False
