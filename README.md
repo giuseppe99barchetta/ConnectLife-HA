@@ -5,8 +5,6 @@
 [![License][license-shield]](LICENSE)
 [![HACS][hacsbadge]][hacs]
 
-**English** | [中文](README_zh.md)
-
 This integration allows you to control Hisense smart home devices through Home Assistant using the ConnectLife cloud
 service.
 
