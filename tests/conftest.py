@@ -63,6 +63,10 @@ def _install_homeassistant_stubs() -> None:
     class ConfigEntryNotReady(HomeAssistantError):
         pass
 
+    class ConfigEntryAuthFailed(HomeAssistantError):
+        pass
+
+    exceptions.ConfigEntryAuthFailed = ConfigEntryAuthFailed
     exceptions.HomeAssistantError = HomeAssistantError
     exceptions.ConfigEntryNotReady = ConfigEntryNotReady
     sys.modules["homeassistant.exceptions"] = exceptions
@@ -438,29 +442,6 @@ def _install_pytz_stub() -> None:
     sys.modules["pytz"] = module
 
 
-def _install_aiohttp_stub() -> None:
-    if "aiohttp" in sys.modules:
-        return
-
-    module = types.ModuleType("aiohttp")
-
-    class ClientError(Exception):
-        pass
-
-    class ClientSession:
-        def __init__(self, *args, **kwargs):
-            self.closed = False
-
-        async def close(self):
-            self.closed = True
-
-    module.WSMsgType = SimpleNamespace(TEXT="TEXT", ERROR="ERROR", CLOSED="CLOSED")
-    module.ClientError = ClientError
-    module.ClientSession = ClientSession
-    sys.modules["aiohttp"] = module
-
-
 _install_voluptuous_stub()
 _install_homeassistant_stubs()
 _install_pytz_stub()
-_install_aiohttp_stub()

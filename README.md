@@ -58,38 +58,37 @@ service.
 
 ## Configuration
 
-### Step 1: Network Configuration (Windows Users)
+### Restore an existing installation
 
-For proper OAuth2 authentication, you need to configure local DNS resolution:
+If the web login reports **Invalid client** (611703) or token refresh returns HTTP 400,
+update the integration, restart Home Assistant and open **Settings → Devices & services**.
+Choose **Reauthenticate** on the existing Hisense entry. Enter the email and password
+for the same ConnectLife account and leave **Use web OAuth** unchecked.
 
-1. Navigate to `C:\Windows\System32\drivers\etc\`
-2. Right-click on the `hosts` file and select "Edit"
-3. Add the following line:
-   ```
-   127.0.0.1 homeassistant.local
-   ```
-4. Save the file
+Keep the existing entry. Reauthentication replaces its credentials and reloads it.
+The domain and entry unique ID remain `hisense_ac_plugin`. The integration keeps
+device and entity identifiers derived from the original `deviceId` and `puid`.
 
-**Note**: This step is required for the OAuth2 redirect to work properly during setup.
+### New installation
 
-### Step 2: Add Integration
+1. Open **Settings → Devices & services → Add integration → Hisense Air Conditioner**.
+2. Enter your ConnectLife email and password. If necessary, sign in to the app first
+   to accept updated terms and check that your devices appear there.
+3. Submit the form and wait for device discovery.
 
-1. Go to **Settings** → **Devices & Services**
-2. Click **Add Integration**
-3. Search for "Hisense Air Conditioner"
-4. Follow the configuration flow
+Home Assistant saves the email and password in the config entry. Protect access
+to your configuration directory and backups. Password login uses
+[connectlife 0.15.0](https://pypi.org/project/connectlife/0.15.0/) for Gigya login,
+JWT exchange, authorization and token renewal. It polls the European app gateway
+every 30 seconds for status and sends commands there. This mode does not use WebSocket push.
+The library renews tokens 90 seconds early and signs in again if refresh fails.
 
-### Step 3: Authentication
+### Optional web OAuth
 
-1. Enter your ConnectLife account credentials
-2. Complete the OAuth2 authorization process
-3. Wait for device discovery to complete
-
-**Important**:
-
-- Disable VPN/proxy services during setup
-- Ensure your ConnectLife account has devices registered
-- The initial sync may take 1-2 minutes
+Leave the credentials blank and select **Use web OAuth** to use the original
+browser flow and third-party API. The browser must reach Home Assistant at
+`http://homeassistant.local:8123/auth/external/callback`. This option depends on
+ConnectLife accepting the legacy client ID. Password login requires no callback.
 
 ## Usage
 
@@ -192,7 +191,7 @@ For multi-zone systems, individual zone switches are created:
 
 **Solution**:
 
-- Ensure the hosts file modification was completed correctly
+- Check that homeassistant.local resolves to the Home Assistant server
 - Restart your browser
 - Disable VPN/proxy services
 

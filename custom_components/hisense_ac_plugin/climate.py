@@ -140,7 +140,6 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
         self.hasAuto = False
         self._last_command_time = 0
         self.wait_time = 3
-        self._cached_target_temp = None
         self._cached_hvac_mode = HVACMode.OFF
         self._cached_fan_mode = None
         self._cached_swing_mode = SWING_OFF
@@ -659,81 +658,30 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
             )
         except Exception as err:
             _LOGGER.error("Failed to set temperature: %s", err)
-            self._clear_failed_command_cache()
             raise
-
-    def _clear_failed_command_cache(self) -> None:
-        """Discard optimistic state when ConnectLife rejects a write."""
-        self._last_command_time = 0
-        self._cached_target_temp = None
-        self._cached_fan_mode = None
-        self._cached_swing_mode = None
-        self.async_write_ha_state()
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        # Cache the requested state briefly to avoid UI bounce after commands.
-        self._cached_hvac_mode = hvac_mode
-        self._cached_fan_mode = self.fan_mode
-        self._cached_swing_mode = self.swing_mode
-        self._cached_target_temp = self.target_temperature
-        self._last_command_time = time.time()
-        self.async_write_ha_state()
-        """Set new target hvac mode."""
+        """Publish the new mode only once the gateway accepts the command."""
         if hvac_mode == HVACMode.OFF:
             await self.async_turn_off()
-            return
-
-        try:
-            # Make sure the device is on first
-            power = self._device.get_status_value(StatusKey.POWER)
-            if not power or power == "0":
-                await self.async_turn_on()
-
-            # Find the Hisense mode value for this HA mode
-            hisense_mode = None
-
-            # Try to map using device parser
-            if hasattr(self, '_parser') and self._parser:
-                hisense_mode = self._find_hisense_mode_value(hvac_mode)
-
-            # Fallback to standard mapping
-            if not hisense_mode:
-                mode_str = HA_MODE_TO_STR.get(hvac_mode)
-                if mode_str:
-                    hisense_mode = mode_str
-            if hvac_mode != HVACMode.OFF:
-                power = self._device.get_status_value(StatusKey.POWER)
-                if power == "0":
-                    await self.coordinator.async_control_device(
-                        puid=self._device_id,
-                        properties={
-                            StatusKey.POWER: "1",  # Power on first.
-                            StatusKey.MODE: hisense_mode  # Keep mode in sync.
-                        }
-                    )
-                    return
-            if hisense_mode:
-                _LOGGER.debug("Setting HVAC mode to %s (Hisense value: %s)", hvac_mode, hisense_mode)
-                await self.coordinator.async_control_device(
-                    puid=self._device_id,
-                    properties={StatusKey.MODE: hisense_mode},
-                )
-            else:
-                _LOGGER.error("Could not find Hisense mode value for HA mode: %s", hvac_mode)
+        else:
+            mode = self._find_hisense_mode_value(hvac_mode) or HA_MODE_TO_STR.get(hvac_mode)
+            if mode is None:
                 raise HomeAssistantError(f"Unsupported Hisense HVAC mode: {hvac_mode}")
-        except Exception as err:
-            _LOGGER.error("Failed to set hvac mode: %s", err)
-            self._clear_failed_command_cache()
-            raise
+            properties = {StatusKey.MODE: mode}
+            if self._device.get_status_value(StatusKey.POWER) in (None, "0", 0):
+                properties[StatusKey.POWER] = "1"
+            await self.coordinator.async_control_device(puid=self._device_id, properties=properties)
+        self._cache_accepted_command(hvac_mode=hvac_mode)
 
-    async def async_set_fan_mode(self, fan_mode: str) -> None:
-        # Cache the requested state briefly to avoid UI bounce after commands.
-        self._cached_fan_mode = fan_mode
-        self._cached_hvac_mode = self.hvac_mode
-        self._cached_swing_mode = self.swing_mode
-        self._cached_target_temp = self.target_temperature
+    def _cache_accepted_command(self, *, hvac_mode=None, fan_mode=None, swing_mode=None):
+        self._cached_hvac_mode = hvac_mode or self.hvac_mode
+        self._cached_fan_mode = fan_mode or self.fan_mode
+        self._cached_swing_mode = swing_mode or self.swing_mode
         self._last_command_time = time.time()
         self.async_write_ha_state()
+
+    async def async_set_fan_mode(self, fan_mode: str) -> None:
         """Set new target fan mode."""
         try:
             # Find the Hisense fan mode value for this HA fan mode
@@ -752,19 +700,12 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
                 puid=self._device_id,
                 properties={StatusKey.FAN_SPEED: hisense_fan_mode},
             )
+            self._cache_accepted_command(fan_mode=fan_mode)
         except Exception as err:
             _LOGGER.error("Failed to set fan mode: %s", err)
-            self._clear_failed_command_cache()
             raise
 
     async def async_set_swing_mode(self, swing_mode: str) -> None:
-        # Cache the requested state briefly to avoid UI bounce after commands.
-        self._cached_swing_mode = swing_mode
-        self._cached_hvac_mode = self.hvac_mode
-        self._cached_fan_mode = self.fan_mode
-        self._cached_target_temp = self.target_temperature
-        self._last_command_time = time.time()
-        self.async_write_ha_state()
         """Set new target swing operation."""
         try:
             properties = {}
@@ -811,9 +752,9 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
                         properties=supported_properties,
                     )
 
+                    self._cache_accepted_command(swing_mode=swing_mode)
         except Exception as err:
             _LOGGER.error("Failed to set swing mode: %s", err)
-            self._clear_failed_command_cache()
             raise
 
     async def async_turn_on(self) -> None:
@@ -826,7 +767,6 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
             )
         except Exception as err:
             _LOGGER.error("Failed to turn on: %s", err)
-            self._clear_failed_command_cache()
             raise
 
     async def async_turn_off(self) -> None:
@@ -839,7 +779,6 @@ class HisenseClimate(CoordinatorEntity, ClimateEntity):
             )
         except Exception as err:
             _LOGGER.error("Failed to turn off: %s", err)
-            self._clear_failed_command_cache()
             raise
     def _handle_coordinator_update(self) -> None:
         device = self.coordinator.get_device(self._device_id)

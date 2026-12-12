@@ -14,8 +14,9 @@ import pytz
 import re
 import hmac
 import aiohttp
+from connectlife.api import GATEWAY_INVALID_ACCESS_TOKEN
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
@@ -64,13 +65,13 @@ class HisenseApiClient:
     def __init__(
         self,
         hass: HomeAssistant,
-        oauth_session: OAuth2Session,
+        oauth_session: OAuth2Session | None,
     ) -> None:
         """Initialize API client."""
         self.failed_data: dict[str, list[str]] = {}
         self.hass = hass
         self.oauth_session = oauth_session
-        self.session = oauth_session.session
+        self.session = oauth_session.session if oauth_session else None
         self._devices: dict[str, DeviceInfo] = {}
         self.parsers: dict[str, BaseDeviceParser] = {}
         self.static_data: dict[str, Any] = {}
@@ -332,6 +333,12 @@ class HisenseApiClient:
                 _LOGGER.debug("Loaded translations for %s: %s", lang)
             except Exception as e:
                 _LOGGER.error(f"Failed to load translations for {lang}: {e}")
+
+    supports_websocket = True
+
+    async def async_refresh_token(self) -> None:
+        await self.oauth_session.async_ensure_token_valid(force=True)
+
     def calculate_signature_sha256(self, secret, params):
         return base64.b64encode(hmac.new(bytes(secret, 'utf-8'), bytes(params, 'utf-8'), hashlib.sha256).digest()).decode('utf-8')
 
@@ -346,7 +353,7 @@ class HisenseApiClient:
         return datetime.now(pytz.utc).strftime(GMT_FORMAT)
 
     def calculate_path(self, url):
-        return re.sub(r'^https://[^/]*', '', url)
+        return re.sub(r'^https?://[^/]*', '', url)
 
     def calaulate_encrypt(self, secret_key, method, path, gmt_date, header):
         return f'{secret_key}\n{method} {path}\ndate: {gmt_date}\n{header}\n'
@@ -450,7 +457,7 @@ class HisenseApiClient:
             _LOGGER.debug("Method: %s", method)
             _LOGGER.debug("Request header names: %s", sorted(headers))
             if request_data:
-                _LOGGER.debug("Body: %s", json.dumps(request_data, indent=2))
+                _LOGGER.debug("Body keys: %s", sorted(request_data))
             
             # Convert request_data to JSON string for POST requests
             data = json.dumps(request_data) if request_data else None
@@ -469,13 +476,10 @@ class HisenseApiClient:
                 # Cloud responses may contain identifiers or credentials.
                 _LOGGER.debug("Response body length: %d bytes", len(response_text))
                 
-                # if resp.status == 401:
-                #     _LOGGER.warning("Token expired, refreshing...")
-                #     await self.oauth_session.async_ensure_token_valid()
-                #     # Retry the request once
-                #     return await self._api_request(method, endpoint, data, headers)
-                    
-                resp.raise_for_status()
+                if resp.status in (401, 403):
+                    raise ConfigEntryAuthFailed("ConnectLife rejected the access token")
+                if resp.status != 400:
+                    resp.raise_for_status()
                 
                 try:
                     response_data = json.loads(response_text)
@@ -486,6 +490,13 @@ class HisenseApiClient:
                 if not isinstance(response_data, dict):
                     raise HisenseApiError(f"Unexpected response format: {response_data}")
                     
+                auth_errors = {str(GATEWAY_INVALID_ACCESS_TOKEN), "611703", "invalid_client", "invalid_token"}
+                if any(
+                    str(response_data.get(key)) in auth_errors
+                    for key in ("errorCode", "resultCode", "error")
+                ):
+                    raise ConfigEntryAuthFailed("ConnectLife authorization failed")
+                resp.raise_for_status()
                 if response_data.get("resultCode") != 0:
                     # Log only safe response metadata: control failures may
                     # otherwise be reported as an unhelpful "Unknown error".
@@ -509,6 +520,8 @@ class HisenseApiClient:
                 # _LOGGER.debug("API response: %s", json.dumps(response_data, indent=2))    
                 return response_data
                 
+        except ConfigEntryAuthFailed:
+            raise
         except aiohttp.ClientError as err:
             _LOGGER.error("HTTP request failed: %s", err)
             raise HisenseApiError(f"HTTP request failed: {err}")
@@ -872,6 +885,8 @@ class HisenseApiClient:
                             "Skipping unsupported device type:\n%s",
                             device.debug_info()
                         )
+                except ConfigEntryAuthFailed:
+                    raise
                 except Exception as device_err:
                     _LOGGER.error(
                         "Error processing device data: %s - %s",
@@ -881,6 +896,8 @@ class HisenseApiClient:
 
             return devices
             
+        except ConfigEntryAuthFailed:
+            raise
         except Exception as err:
             _LOGGER.error("Failed to fetch devices: %s", err)
             raise UpdateFailed(f"Error communicating with API: {err}") from err
@@ -1127,7 +1144,8 @@ class HisenseApiClient:
         if self._websocket is not None:
             await self._websocket.async_disconnect()
             self._websocket = None
-        await self.oauth_session.close()
+        if self.oauth_session:
+            await self.oauth_session.close()
 
     def register_status_callback(
         self,
@@ -1219,6 +1237,8 @@ class HisenseApiClient:
                 error_msg = response.get("msg", "Unknown error")
                 raise HisenseApiError(f"Control failed: {error_msg}")
                 
+        except ConfigEntryAuthFailed:
+            raise
         except Exception as err:
             raise HisenseApiError(f"Failed to control device: {err}") from err
 
@@ -1246,6 +1266,8 @@ class HisenseApiClient:
                 error_msg = response.get("msg", "Unknown error")
                 raise HisenseApiError(f"Control failed: {error_msg}")
 
+        except ConfigEntryAuthFailed:
+            raise
         except Exception as err:
             raise HisenseApiError(f"Failed to control device: {err}") from err
 
@@ -1275,6 +1297,8 @@ class HisenseApiClient:
                 error_msg = response.get("msg", "Unknown error")
                 raise HisenseApiError(f"Control failed: {error_msg}")
 
+        except ConfigEntryAuthFailed:
+            raise
         except Exception as err:
             raise HisenseApiError(f"Failed to control device: {err}") from err
 
@@ -1304,6 +1328,8 @@ class HisenseApiClient:
                 error_msg = response.get("msg", "Unknown error")
                 raise HisenseApiError(f"Control failed: {error_msg}")
 
+        except ConfigEntryAuthFailed:
+            raise
         except Exception as err:
             raise HisenseApiError(f"Failed to control device: {err}") from err
 
@@ -1333,5 +1359,7 @@ class HisenseApiClient:
                 error_msg = response.get("msg", "Unknown error")
                 raise HisenseApiError(f"Control failed: {error_msg}")
 
+        except ConfigEntryAuthFailed:
+            raise
         except Exception as err:
             raise HisenseApiError(f"Failed to control device: {err}") from err

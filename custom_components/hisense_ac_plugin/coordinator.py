@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from collections import deque
 from typing import Any
 
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -52,6 +53,8 @@ class HisenseACPluginDataUpdateCoordinator(DataUpdateCoordinator):
                 return False
                 
             _LOGGER.debug("Initial device list: %s", devices)
+            if not self.api_client.supports_websocket:
+                return True
             # Set up WebSocket connection
             self._websocket = HisenseWebSocket(
                 self.hass,
@@ -63,7 +66,7 @@ class HisenseACPluginDataUpdateCoordinator(DataUpdateCoordinator):
             _LOGGER.info("WebSocket background task scheduled")
             
             return True
-        except UpdateFailed:
+        except (ConfigEntryAuthFailed, UpdateFailed):
             raise
         except Exception as error:
             _LOGGER.error("Error setting up coordinator: %s", error)
@@ -87,6 +90,8 @@ class HisenseACPluginDataUpdateCoordinator(DataUpdateCoordinator):
             
             return self._devices
             
+        except ConfigEntryAuthFailed:
+            raise
         except Exception as error:
             _LOGGER.error("Error updating device data: %s", error)
             raise UpdateFailed(f"Error communicating with API: {error}") from error
@@ -110,6 +115,9 @@ class HisenseACPluginDataUpdateCoordinator(DataUpdateCoordinator):
             else:
                 _LOGGER.warning("Device %s not found in update response", device_id)
                 
+        except ConfigEntryAuthFailed:
+            self.config_entry.async_start_reauth(self.hass)
+            raise
         except Exception as error:
             _LOGGER.error("Error refreshing device %s: %s", device_id, error)
 
@@ -126,6 +134,9 @@ class HisenseACPluginDataUpdateCoordinator(DataUpdateCoordinator):
             else:
                 _LOGGER.warning("No devices found during refresh")
                 
+        except ConfigEntryAuthFailed:
+            self.config_entry.async_start_reauth(self.hass)
+            raise
         except Exception as error:
             _LOGGER.error("Error refreshing devices: %s", error)
 
@@ -157,6 +168,8 @@ class HisenseACPluginDataUpdateCoordinator(DataUpdateCoordinator):
                 return await self.api_client.async_control_device(
                     puid=puid, properties={**properties, "t_beep": "0"}
                 )
+            except ConfigEntryAuthFailed:
+                raise
             except Exception as error:
                 # The beep setting must never stop a command, such as turning off an AC.
                 # Commands set fixed values, so sending one again is safe.
@@ -184,6 +197,9 @@ class HisenseACPluginDataUpdateCoordinator(DataUpdateCoordinator):
             )
             return result
             
+        except ConfigEntryAuthFailed:
+            self.config_entry.async_start_reauth(self.hass)
+            raise
         except Exception as error:
             _LOGGER.error("Error controlling device %s: %s", puid, error)
             raise UpdateFailed(error) from error
